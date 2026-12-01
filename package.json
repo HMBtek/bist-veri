@@ -1,0 +1,8 @@
+{
+  "name": "bist-veri",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "BIST gunluk fiyat/hacim verisi (halka acik veri, yalnizca ham OHLCV)",
+  "dependencies": { "borsajs": "0.3.0" }
+}
