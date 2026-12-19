@@ -1,61 +1,82 @@
-// BIST gunluk ham veri indirici. Yalnizca halka acik fiyat/hacim verisi yazar.
-// Kisisel liste, pozisyon veya not ICERMEZ.
+// BIST gunluk ham veri indirici (kaynak: Is Yatirim halka acik fiyat servisi).
+// Yalnizca halka acik fiyat/hacim verisi yazar. Kisisel liste, pozisyon veya not ICERMEZ.
+// Not: kaynak acilis fiyati vermez; open sutunu bos birakilir. volume = lot (TL hacim / agirlikli ort. fiyat).
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { symbols, screenStocks, stockIndices, Tickers } from 'borsajs';
+import { symbols } from 'borsajs';
 
 const OUT = 'data';
 mkdirSync(OUT, { recursive: true });
 const PERIOD = process.env.PERIOD || '3mo'; // ilk calistirmada PERIOD=2y verin
+const URL = 'https://www.isyatirim.com.tr/_layouts/15/Isyatirim.Website/Common/Data.aspx/HisseTekil';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 1) Evren: borsajs listesi + endeks bilesenleri + (varsa) tickers.txt
+// 1) Evren: borsajs listesi + (varsa) tickers.txt
 const universe = new Set(symbols());
-try {
-  const names = await stockIndices();
-  const wanted = names.filter((n) => /BIST (100|50|30|Katılım|Tüm|Yıldız|Ana)/i.test(String(n.name ?? n)));
-  for (const n of wanted) {
-    try {
-      const rows = await screenStocks({ index: String(n.name ?? n) });
-      rows.forEach((r) => r.symbol && universe.add(String(r.symbol).toUpperCase()));
-    } catch (e) { console.log('endeks atlandi', n, String(e).slice(0, 80)); }
-  }
-} catch (e) { console.log('endeks listesi alinamadi:', String(e).slice(0, 120)); }
 if (existsSync('tickers.txt')) {
   readFileSync('tickers.txt', 'utf8').split(/\s+/).filter(Boolean).forEach((s) => universe.add(s.toUpperCase()));
 }
 const list = [...universe].sort();
 console.log('evren:', list.length, 'hisse');
 
-// 2) Gecmis veri indir (yavas ve kibar: 10'luk gruplar)
-const rows = new Map(); // sembol -> OHLCV[]
-const failed = [];
-for (let i = 0; i < list.length; i += 10) {
-  const chunk = list.slice(i, i + 10);
-  try {
-    const data = await new Tickers(chunk).getHistory({ period: PERIOD, interval: '1d' });
-    for (const s of chunk) { const bars = data[s]; if (bars?.length) rows.set(s, bars); else failed.push(s); }
-  } catch (e) { failed.push(...chunk); console.log('grup hatasi', chunk[0], String(e).slice(0, 80)); }
-  await new Promise((r) => setTimeout(r, 800));
+// 2) Tarih araligi
+const days = { '5d': 7, '1mo': 31, '3mo': 93, '6mo': 186, '1y': 366, '2y': 731 }[PERIOD] || 93;
+const end = new Date();
+const start = new Date(end.getTime() - days * 86400000);
+const dmy = (d) => `${String(d.getUTCDate()).padStart(2, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${d.getUTCFullYear()}`;
+const isoFromDmy = (s) => { const [d, m, y] = s.split('-'); return `${y}-${m}-${d}`; };
+
+async function getBars(sym) {
+  const url = `${URL}?hisse=${encodeURIComponent(sym)}&startdate=${dmy(start)}&enddate=${dmy(end)}`;
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; bist-veri)', Accept: 'application/json' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const j = await res.json();
+      if (!j.ok) throw new Error(String(j.errorDescription || 'ok=false').slice(0, 80));
+      const bars = [];
+      for (const r of j.value || []) {
+        const close = Number(r.HGDG_KAPANIS), high = Number(r.HGDG_MAX), low = Number(r.HGDG_MIN), aof = Number(r.HGDG_AOF), tl = Number(r.HGDG_HACIM);
+        if (![close, high, low].every(Number.isFinite) || close <= 0) continue;
+        const lot = aof > 0 && Number.isFinite(tl) ? Math.round(tl / aof) : '';
+        bars.push({ date: isoFromDmy(r.HGDG_TARIH), high, low, close, lot });
+      }
+      return bars;
+    } catch (e) { lastErr = e; await sleep(1000 * attempt); }
+  }
+  throw lastErr;
 }
 
-// 3) Her hisse icin CSV: mevcut dosya ile birlestir (tarihe gore tekille)
-const iso = (d) => new Date(d).toISOString().slice(0, 10);
+// 3) Indir (yavas ve kibar) ve CSV'lerle birlestir
+const rows = new Map();
+const failed = [];
+const errors = {};
+for (let i = 0; i < list.length; i += 5) {
+  const chunk = list.slice(i, i + 5);
+  await Promise.all(chunk.map(async (s) => {
+    try {
+      const bars = await getBars(s);
+      if (bars.length) rows.set(s, bars); else failed.push(s);
+    } catch (e) { failed.push(s); const k = String(e).slice(0, 60); errors[k] = (errors[k] || 0) + 1; }
+  }));
+  await sleep(300);
+}
+if (Object.keys(errors).length) console.log('hata ozeti:', JSON.stringify(errors));
+
 for (const [s, bars] of rows) {
   const file = `${OUT}/${s}.csv`;
   const map = new Map();
   if (existsSync(file)) {
-    readFileSync(file, 'utf8').split('\n').slice(1).filter(Boolean).forEach((l) => { const c = l.split(','); map.set(c[0], l); });
+    readFileSync(file, 'utf8').split('\n').slice(1).filter(Boolean).forEach((l) => map.set(l.split(',')[0], l));
   }
-  for (const b of bars) {
-    if (![b.open, b.high, b.low, b.close].every(Number.isFinite) || b.close <= 0) continue;
-    map.set(iso(b.date), [iso(b.date), b.open, b.high, b.low, b.close, b.volume].join(','));
-  }
+  for (const b of bars) map.set(b.date, [b.date, '', b.high, b.low, b.close, b.lot].join(','));
   const body = [...map.keys()].sort().map((k) => map.get(k)).join('\n');
   writeFileSync(file, 'date,open,high,low,close,volume\n' + body + '\n');
 }
 
-// 4) Durum dosyasi (veri kalitesi kontrolu icin)
+// 4) Durum dosyasi
 let latest = '';
-for (const bars of rows.values()) { const d = iso(bars[bars.length - 1].date); if (d > latest) latest = d; }
+for (const bars of rows.values()) { const d = bars[bars.length - 1].date; if (d > latest) latest = d; }
 writeFileSync(`${OUT}/_status.json`, JSON.stringify({
   guncelleme_utc: new Date().toISOString(), son_islem_gunu: latest, hisse_sayisi: rows.size, basarisiz: failed,
 }, null, 2) + '\n');
