@@ -10,8 +10,23 @@ const PERIOD = process.env.PERIOD || '3mo'; // ilk calistirmada PERIOD=2y verin
 const URL = 'https://www.isyatirim.com.tr/_layouts/15/Isyatirim.Website/Common/Data.aspx/HisseTekil';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 1) Evren: borsajs listesi + (varsa) tickers.txt
-const universe = new Set(symbols());
+// 1) Evren: tum BIST hisseleri (TradingView tarayici servisi); olmazsa borsajs listesi + (varsa) tickers.txt
+const universe = new Set();
+try {
+  const res = await fetch('https://scanner.tradingview.com/turkey/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; bist-veri)' },
+    body: JSON.stringify({
+      filter: [{ left: 'type', operation: 'equal', right: 'stock' }, { left: 'exchange', operation: 'equal', right: 'BIST' }],
+      options: { lang: 'tr' }, markets: ['turkey'], symbols: { query: { types: [] }, tickers: [] },
+      columns: ['name'], sort: { sortBy: 'name', sortOrder: 'asc' }, range: [0, 1000],
+    }),
+  });
+  const j = await res.json();
+  for (const r of j.data || []) { const n = String(r.d?.[0] || '').toUpperCase(); if (/^[A-Z0-9]{3,6}$/.test(n)) universe.add(n); }
+  console.log('tarayici evreni:', universe.size);
+} catch (e) { console.log('tarayici evreni alinamadi:', String(e).slice(0, 100)); }
+if (universe.size < 300) symbols().forEach((s) => universe.add(s));
 if (existsSync('tickers.txt')) {
   readFileSync('tickers.txt', 'utf8').split(/\s+/).filter(Boolean).forEach((s) => universe.add(s.toUpperCase()));
 }
@@ -51,8 +66,8 @@ async function getBars(sym) {
 const rows = new Map();
 const failed = [];
 const errors = {};
-for (let i = 0; i < list.length; i += 5) {
-  const chunk = list.slice(i, i + 5);
+for (let i = 0; i < list.length; i += 8) {
+  const chunk = list.slice(i, i + 8);
   await Promise.all(chunk.map(async (s) => {
     try {
       const bars = await getBars(s);
@@ -81,4 +96,4 @@ writeFileSync(`${OUT}/_status.json`, JSON.stringify({
   guncelleme_utc: new Date().toISOString(), son_islem_gunu: latest, hisse_sayisi: rows.size, basarisiz: failed,
 }, null, 2) + '\n');
 console.log('tamam:', rows.size, 'hisse, basarisiz:', failed.length, 'son gun:', latest);
-if (rows.size < 50) { console.error('Cok az veri geldi, is basarisiz sayildi.'); process.exit(1); }
+if (rows.size < Math.max(50, list.length * 0.5)) { console.error('Cok az veri geldi, is basarisiz sayildi.'); process.exit(1); }
