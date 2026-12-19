@@ -1,12 +1,11 @@
 {
-  "guncelleme_utc": "2026-12-19T09:25:46.312Z",
+  "guncelleme_utc": "2026-12-19T10:22:44.361Z",
   "son_islem_gunu": "2026-12-18",
-  "hisse_sayisi": 75,
+  "hisse_sayisi": 620,
   "basarisiz": [
-    "IPEKE",
-    "KLMSC",
-    "KOZAA",
-    "KOZAL",
-    "SISEB"
+    "ALTIN",
+    "CITAS",
+    "DMLKT",
+    "MEKAG"
   ]
 }
